@@ -437,6 +437,7 @@ internal sealed class ChatHistoryState
         var entries = rebuilt.Entries.ToBuilder();
         var oldestHistorySequence = rebuiltMetadata.Values.Select(metadata => metadata.OpenClawSeq)
             .Where(sequence => sequence > 0).Min();
+        var windowStart = WindowStartPosition(rebuilt, rebuiltMetadata);
         var retainedOlderRows = new List<ChatTimelineItem>();
         var remappedEntryIds = new Dictionary<string, string>(StringComparer.Ordinal);
         var retainedPreambles = new HashSet<string>(StringComparer.Ordinal);
@@ -546,6 +547,14 @@ internal sealed class ChatHistoryState
                 ConsumeAnyTimestamp(
                     contentTimestamps,
                     ContentKey(entry.Kind, entry.Text));
+                continue;
+            }
+            // `seq` restarts after a reset row, so an earlier interval's row can reuse a current sequence.
+            if (windowStart is { } start && TranscriptPosition(entry, metadata) is { } position &&
+                position.Source == start.Source && position.RawSeq < start.RawSeq)
+            {
+                if (!authoritative || hasEarlierHistory)
+                    retainedOlderRows.Add(ReserveEntry(entry, metadata));
                 continue;
             }
             if (metadata?.OpenClawSeq is { } sequence &&
@@ -752,6 +761,31 @@ internal sealed class ChatHistoryState
             ReconcilableAssistantId = Remap(rebuilt.ReconcilableAssistantId),
         }, metadata.Where(pair => ids.ContainsKey(pair.Key))
             .ToDictionary(pair => ids[pair.Key], pair => pair.Value, StringComparer.Ordinal));
+    }
+
+    private static ChatTranscriptPosition? TranscriptPosition(ChatTimelineItem entry, ChatEntryMetadata? metadata) =>
+        metadata?.Presentation?.TranscriptPosition ?? entry.Presentation?.TranscriptPosition;
+
+    // Gateway history pages begin with the kept tail before their reset row. Rows earlier in the
+    // transcript than that reset row (or, without one, the page's first row) are older history.
+    private static ChatTranscriptPosition? WindowStartPosition(
+        ChatTimelineState window,
+        IReadOnlyDictionary<string, ChatEntryMetadata> metadata)
+    {
+        ChatTranscriptPosition? reset = null;
+        ChatTranscriptPosition? first = null;
+        foreach (var entry in window.Entries)
+        {
+            metadata.TryGetValue(entry.Id, out var detail);
+            if (TranscriptPosition(entry, detail) is not { } position)
+                continue;
+            if (string.Equals(detail?.OpenClawKind, "reset", StringComparison.Ordinal) &&
+                (reset is null || position.Source == reset.Source && position.RawSeq > reset.RawSeq))
+                reset = position;
+            if (first is null || position.Source == first.Source && position.RawSeq < first.RawSeq)
+                first = position;
+        }
+        return reset ?? first;
     }
 
     internal static bool ShouldPreserveLiveEntryDuringAuthoritativeReload(
