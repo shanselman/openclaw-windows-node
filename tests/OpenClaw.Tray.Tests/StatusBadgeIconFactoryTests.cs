@@ -184,7 +184,14 @@ public sealed class StatusBadgeIconFactoryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task PublishIcon_ConcurrentPublishersNeverExposeAnIncompleteIconToReaders(bool damagedTarget)
+    public Task PublishIcon_ConcurrentPublishersNeverExposeAnIncompleteIconToReaders(bool damagedTarget) =>
+        RunOnDedicatedThread(() => PublishConcurrentlyWhileLoading(damagedTarget));
+
+    // The publishers block and the reader spins. On shared pool threads, that stalls every test beside this one.
+    private static Task RunOnDedicatedThread(Action action) => Task.Factory.StartNew(
+        action, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private static void PublishConcurrentlyWhileLoading(bool damagedTarget)
     {
         // Several tray processes start together and publish the same icon while each one,
         // like WinUIEx TrayIcon, loads a returned path with LoadImage. Large frames widen
@@ -211,7 +218,7 @@ public sealed class StatusBadgeIconFactoryTests
             }
             using var start = new Barrier(Publishers);
             var published = new ConcurrentQueue<string>();
-            var publishers = Enumerable.Range(0, Publishers).Select(_ => Task.Run(() =>
+            var publishers = Enumerable.Range(0, Publishers).Select(_ => RunOnDedicatedThread(() =>
             {
                 start.SignalAndWait();
                 for (var publish = 0; publish < PublishesPerPublisher; publish++)
@@ -239,7 +246,7 @@ public sealed class StatusBadgeIconFactoryTests
                     DestroyIcon(icon);
                 loads++;
             }
-            await publishing;
+            publishing.GetAwaiter().GetResult();
         }
 
         Assert.Equal(Rounds * Publishers * PublishesPerPublisher - publisherFailures.Count, loads);

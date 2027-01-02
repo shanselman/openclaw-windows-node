@@ -912,7 +912,9 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
                 "test-token",
                 identityPath: _identityDir);
 
+            var socket1Accepted = server.WaitForNextSocketAsync();
             await client.ConnectAsync();
+            await socket1Accepted.WaitAsync(TransitionTimeout);
             Assert.False(client.IsConnectedToGateway);
             var suppressed = await client.ResetSessionAsync("agent:main:main");
             Assert.False(suppressed);
@@ -1231,6 +1233,7 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
     {
         private readonly HttpListener _listener;
         private readonly CancellationTokenSource _cts = new();
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
         private readonly Task _loop;
         private readonly Dictionary<string, Func<JsonElement, object>> _responders = new(StringComparer.Ordinal);
         private readonly ConcurrentQueue<(string Method, string Frame)> _frames = new();
@@ -1327,12 +1330,23 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
             var socket = Volatile.Read(ref _currentSocket);
             if (socket is null || socket.State != WebSocketState.Open)
                 throw new InvalidOperationException("No open client socket to send on.");
-            var bytes = Encoding.UTF8.GetBytes(frame);
-            await socket.SendAsync(
-                new ArraySegment<byte>(bytes),
-                WebSocketMessageType.Text,
-                endOfMessage: true,
-                CancellationToken.None);
+            await SendTextAsync(socket, frame);
+        }
+
+        /// <summary>The test and the receive loop both send. An overlapping send makes the server
+        /// socket abort itself, and a client can answer a frame before its send completes here.</summary>
+        private async Task SendTextAsync(WebSocket socket, string text)
+        {
+            await _sendLock.WaitAsync();
+            try
+            {
+                await socket.SendAsync(
+                    new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)),
+                    WebSocketMessageType.Text,
+                    endOfMessage: true,
+                    CancellationToken.None);
+            }
+            finally { _sendLock.Release(); }
         }
 
         /// <summary>Server-initiated abort of the current client socket,
@@ -1355,10 +1369,15 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
             var socket = Volatile.Read(ref _currentSocket);
             if (socket is null || socket.State != WebSocketState.Open)
                 throw new InvalidOperationException("No open client socket to close.");
-            await socket.CloseOutputAsync(
-                WebSocketCloseStatus.EndpointUnavailable,
-                reason,
-                CancellationToken.None);
+            await _sendLock.WaitAsync();
+            try
+            {
+                await socket.CloseOutputAsync(
+                    WebSocketCloseStatus.EndpointUnavailable,
+                    reason,
+                    CancellationToken.None);
+            }
+            finally { _sendLock.Release(); }
         }
 
         /// <summary>
@@ -1462,17 +1481,10 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
 
             var socket = wsCtx.WebSocket;
             Volatile.Write(ref _currentSocket, socket);
-            Interlocked.Exchange(ref _socketAcceptedAwaiter, null)?.TrySetResult(socket);
             var greeting = _greeting;
+            Interlocked.Exchange(ref _socketAcceptedAwaiter, null)?.TrySetResult(socket);
             if (!string.IsNullOrEmpty(greeting))
-            {
-                var greetingBytes = Encoding.UTF8.GetBytes(greeting);
-                await socket.SendAsync(
-                    new ArraySegment<byte>(greetingBytes),
-                    WebSocketMessageType.Text,
-                    endOfMessage: true,
-                    CancellationToken.None);
-            }
+                await SendTextAsync(socket, greeting);
             var buffer = new byte[16 * 1024];
             var sb = new StringBuilder();
 
@@ -1534,11 +1546,10 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
                     ? JsonSerializer.Serialize(new { type = "res", id, ok = true, payload = loopbackResponse.Payload })
                     : JsonSerializer.Serialize(new { type = "res", id, ok = false, error = loopbackResponse.Error })
                 : JsonSerializer.Serialize(new { type = "res", id, ok = true, payload });
-            var bytes = Encoding.UTF8.GetBytes(response);
-            await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, endOfMessage: true, CancellationToken.None);
+            await SendTextAsync(socket, response);
         }
 
-        private static async Task SendHandshakeChallengeAsync(WebSocket socket)
+        private async Task SendHandshakeChallengeAsync(WebSocket socket)
         {
             var challenge = JsonSerializer.Serialize(new
             {
@@ -1550,12 +1561,7 @@ public sealed class GatewayProtocolLiveRoundTripTests : IDisposable
                     ts = 1700000000000L
                 }
             });
-            var bytes = Encoding.UTF8.GetBytes(challenge);
-            await socket.SendAsync(
-                new ArraySegment<byte>(bytes),
-                WebSocketMessageType.Text,
-                endOfMessage: true,
-                CancellationToken.None);
+            await SendTextAsync(socket, challenge);
         }
 
         private static int FindFreePort()

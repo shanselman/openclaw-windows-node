@@ -27,16 +27,29 @@ public class ActivationRouterTests
 
     private static ActivationRouter CreateRouter() => new(Scheme, UniquePipeName());
 
+    // Start returns before the listener opens its pipe. A migration sender must not spend its connect budget on that.
+    private static async Task<ActivationRouter> StartListeningRouterAsync(
+        string name, IActivationPlanSink sink, CancellationToken token, Action? migrationShutdown = null)
+    {
+        var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = new ActivationRouter(Scheme, name, migrationShutdown)
+        {
+            BeforeAcceptForTest = _ => { listening.TrySetResult(); return Task.CompletedTask; },
+        };
+        await listener.StartForwardedActivationListenerAsync(sink, token);
+        await listening.Task.WaitAsync(token);
+        return listener;
+    }
+
     [Fact]
     public async Task MigrationShutdown_UsesCurrentUserIpcWithoutCreatingADeepLinkRoute()
     {
         var name = UniquePipeName();
         var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var listener = new ActivationRouter(Scheme, name, () => requested.TrySetResult());
         await using var sender = new ActivationRouter(Scheme, name);
         var sink = new FakeSink();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await listener.StartForwardedActivationListenerAsync(sink, timeout.Token);
+        await using var listener = await StartListeningRouterAsync(name, sink, timeout.Token, () => requested.TrySetResult());
         Assert.True(await sender.RequestMigrationShutdownAsync(timeout.Token));
         await requested.Task.WaitAsync(timeout.Token);
         Assert.Empty(sink.Dispatched);
@@ -117,11 +130,10 @@ public class ActivationRouterTests
     public async Task MigrationShutdown_DisabledReceiverDoesNotDisruptSubsequentActivation()
     {
         var name = UniquePipeName();
-        await using var listener = new ActivationRouter(Scheme, name);
         await using var sender = new ActivationRouter(Scheme, name);
         var sink = new FakeSink();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await listener.StartForwardedActivationListenerAsync(sink, timeout.Token);
+        await using var listener = await StartListeningRouterAsync(name, sink, timeout.Token);
         Assert.True(await sender.RequestMigrationShutdownAsync(timeout.Token));
         Assert.True(await ForwardWithRetryAsync(sender, "openclaw://settings", timeout.Token));
         while (sink.Dispatched.Count == 0)
