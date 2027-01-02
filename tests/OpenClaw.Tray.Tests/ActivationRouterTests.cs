@@ -29,12 +29,17 @@ public class ActivationRouterTests
 
     // Start returns before the listener opens its pipe. A migration sender must not spend its connect budget on that.
     private static async Task<ActivationRouter> StartListeningRouterAsync(
-        string name, IActivationPlanSink sink, CancellationToken token, Action? migrationShutdown = null)
+        string name, IActivationPlanSink sink, CancellationToken token, Action? migrationShutdown = null,
+        Func<CancellationToken, Task>? beforeAccept = null)
     {
         var listening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var listener = new ActivationRouter(Scheme, name, migrationShutdown)
         {
-            BeforeAcceptForTest = _ => { listening.TrySetResult(); return Task.CompletedTask; },
+            BeforeAcceptForTest = accept =>
+            {
+                listening.TrySetResult();
+                return beforeAccept?.Invoke(accept) ?? Task.CompletedTask;
+            },
         };
         await listener.StartForwardedActivationListenerAsync(sink, token);
         await listening.Task.WaitAsync(token);
@@ -64,16 +69,13 @@ public class ActivationRouterTests
         var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseAccept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var listener = new ActivationRouter(Scheme, name, () => requested.TrySetResult())
-        {
-            BeforeAcceptForTest = token => releaseAccept.Task.WaitAsync(token),
-        };
         await using var sender = new ActivationRouter(Scheme, name)
         {
             AfterMigrationShutdownWrittenForTest = () => written.TrySetResult(),
         };
         using var timeout = new CancellationTokenSource(ActivationWaitTimeout);
-        await listener.StartForwardedActivationListenerAsync(new FakeSink(), timeout.Token);
+        await using var listener = await StartListeningRouterAsync(name, new FakeSink(), timeout.Token,
+            () => requested.TrySetResult(), token => releaseAccept.Task.WaitAsync(token));
 
         // A client can connect before the receiver accepts. A sender that closes in that window
         // makes the accept fail with ERROR_NO_DATA and the request is lost.
@@ -95,10 +97,6 @@ public class ActivationRouterTests
         var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseAccept = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var listener = new ActivationRouter(Scheme, name, () => requested.TrySetResult())
-        {
-            BeforeAcceptForTest = token => releaseAccept.Task.WaitAsync(token),
-        };
         await using var sender = new ActivationRouter(Scheme, name)
         {
             MigrationShutdownReceiveTimeout = ShortReceiveTimeout,
@@ -106,7 +104,8 @@ public class ActivationRouterTests
         };
         var sink = new SignalingSink();
         using var timeout = new CancellationTokenSource(ActivationWaitTimeout);
-        await listener.StartForwardedActivationListenerAsync(sink, timeout.Token);
+        await using var listener = await StartListeningRouterAsync(name, sink, timeout.Token,
+            () => requested.TrySetResult(), token => releaseAccept.Task.WaitAsync(token));
 
         Assert.False(await sender.RequestMigrationShutdownAsync(timeout.Token));
         Assert.True(written.Task.IsCompleted, "The request timed out before it was written.");
