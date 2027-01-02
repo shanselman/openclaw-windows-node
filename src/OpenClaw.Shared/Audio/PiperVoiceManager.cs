@@ -154,12 +154,30 @@ public sealed class PiperVoiceManager
         // after a long, wasted download.
         EnsureExtractorAvailable();
 
-        var key = info.VoiceId;
-        return SingleFlightDownload.RunAsync(
-            InFlightDownloads,
-            key,
-            token => DownloadVoiceCoreAsync(info, progress, token),
-            cancellationToken);
+        return DownloadOrJoinAsync(info, progress, cancellationToken);
+    }
+
+    // Canceling the caller that started a download stops the transfer. A caller that had joined it starts its own.
+    private async Task DownloadOrJoinAsync(
+        PiperVoiceInfo info, IProgress<(long downloaded, long total)>? progress, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                await SingleFlightDownload.RunAsync(
+                    InFlightDownloads,
+                    info.VoiceId,
+                    _ => DownloadVoiceCoreAsync(info, progress, cancellationToken),
+                    cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (OperationCanceledException ex) when (
+                !cancellationToken.IsCancellationRequested && ex.InnerException is not TimeoutException)
+            {
+                _logger.Debug($"Piper voice '{info.VoiceId}' was canceled by another caller; starting again");
+            }
+        }
     }
 
     private async Task DownloadVoiceCoreAsync(
@@ -198,7 +216,7 @@ public sealed class PiperVoiceManager
                 var buffer = new byte[81920];
                 long downloaded = 0;
                 int bytesRead;
-                while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                while ((bytesRead = await AllowedAssetDownload.ReadAsync(contentStream, buffer, cancellationToken).ConfigureAwait(false)) > 0)
                 {
                     await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
                     downloaded += bytesRead;

@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -10,11 +11,31 @@ internal static class AllowedAssetDownload
 {
     internal const int MaximumRedirects = 5;
 
+    internal static TimeSpan StallTimeout { get; set; } = TimeSpan.FromMinutes(1);
+
+    internal static Func<HttpMessageHandler> CreateHandler { get; set; } =
+        () => new SocketsHttpHandler { AllowAutoRedirect = false };
+
     internal static HttpClient CreateClient(TimeSpan timeout) =>
-        new(new SocketsHttpHandler { AllowAutoRedirect = false })
+        new(CreateHandler())
         {
             Timeout = timeout
         };
+
+    // HttpClient.Timeout only covers the headers, so a silent body needs its own limit.
+    internal static async Task<int> ReadAsync(Stream body, byte[] buffer, CancellationToken cancellationToken)
+    {
+        using var stalled = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        stalled.CancelAfter(StallTimeout);
+        try
+        {
+            return await body.ReadAsync(buffer, stalled.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("The download stopped receiving data.", ex);
+        }
+    }
 
     internal static async Task<HttpResponseMessage> GetAsync(
         HttpClient client,

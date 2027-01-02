@@ -229,7 +229,7 @@ public sealed class KokoroModelManager
                     using var fileStream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920);
                     var buffer = new byte[81920];
                     int bytesRead;
-                    while ((bytesRead = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    while ((bytesRead = await AllowedAssetDownload.ReadAsync(contentStream, buffer, cancellationToken).ConfigureAwait(false)) > 0)
                     {
                         await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken).ConfigureAwait(false);
                         downloaded += bytesRead;

@@ -30,6 +30,7 @@ public sealed partial class VoiceSettingsPage : Page
 
     private CancellationTokenSource? _whisperDownloadCts;
     private CancellationTokenSource? _piperDownloadCts;
+    private string? _piperDownloadVoiceId;
     private CancellationTokenSource? _kokoroDownloadCts;
     private bool _piperPreviewInProgress;
     private bool _kokoroPreviewInProgress;
@@ -939,12 +940,16 @@ public sealed partial class VoiceSettingsPage : Page
         if (CurrentApp.Settings == null) return;
         if (PiperVoiceCombo.SelectedItem is not ComboBoxItem item || item.Tag is not string voiceId) return;
 
-        // Cancel any prior Piper download (only). Whisper downloads are
+        // Cancel any prior download of another Piper voice (only). Whisper downloads are
         // independent and continue running.
-        try { _piperDownloadCts?.Cancel(); }
-        catch (Exception ex) { Logger.Debug($"VoiceSettingsPage: cancel prior Piper download failed: {ex.Message}"); }
-        _piperDownloadCts = new CancellationTokenSource();
-        var ct = _piperDownloadCts.Token;
+        if (_piperDownloadVoiceId != voiceId)
+        {
+            try { _piperDownloadCts?.Cancel(); }
+            catch (Exception ex) { Logger.Debug($"VoiceSettingsPage: cancel prior Piper download failed: {ex.Message}"); }
+            _piperDownloadCts = new CancellationTokenSource();
+            _piperDownloadVoiceId = voiceId;
+        }
+        var ct = _piperDownloadCts!.Token;
 
         PiperDownloadButton.IsEnabled = false;
         PiperDownloadButtonText.Text = L("VoiceSettingsPage_PiperButtonDownloading");
@@ -988,6 +993,7 @@ public sealed partial class VoiceSettingsPage : Page
         }
         catch (OperationCanceledException)
         {
+            if (ct != _piperDownloadCts?.Token) return; // Another voice's download owns the status now.
             PiperStatusText.Text = L("VoiceSettingsPage_PiperDownloadCanceled");
             UpdatePiperVoiceState();
         }
