@@ -15,6 +15,10 @@
 
     <!-- GitVersion must populate $(Version) before MSIX manifest generation. -->
     <UpdateVersionProperties>true</UpdateVersionProperties>
+
+    <!-- On CI, GitVersion otherwise appends each project's version to the shared GITHUB_ENV file.
+         Parallel project builds then collide on the file lock. Nothing reads those variables. -->
+    <WriteVersionInfoToBuildLog>false</WriteVersionInfoToBuildLog>
   </PropertyGroup>
 
   <ItemGroup>
