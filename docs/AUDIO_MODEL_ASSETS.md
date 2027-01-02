@@ -34,9 +34,9 @@ Concurrent requests for the same model or voice share one single-flight
 download, preventing multiple writers from racing over the same temporary file.
 Once the server has replied, a download that receives no data for one minute
 fails, so it can be retried; slow downloads that keep receiving data have no total
-time limit. Canceling the caller
-that started a Piper download stops the transfer, and any other caller waiting for
-that voice starts its own.
+time limit. Canceling the caller that started a Piper download stops the transfer,
+and any other caller waiting for that voice starts its own. Once a Piper voice is
+being unpacked, canceling no longer stops it, and a new request joins it.
 
 In Voice settings, an active Kokoro download owns its picker, status and progress
 until its wait ends. Completing a different voice's preview cannot reset those

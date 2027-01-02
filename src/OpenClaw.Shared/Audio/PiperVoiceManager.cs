@@ -158,7 +158,7 @@ public sealed class PiperVoiceManager
     }
 
     // Canceling the caller that started a download stops the transfer. A caller that had joined it starts its own.
-    private async Task DownloadOrJoinAsync(
+    internal async Task DownloadOrJoinAsync(
         PiperVoiceInfo info, IProgress<(long downloaded, long total)>? progress, CancellationToken cancellationToken)
     {
         while (true)
@@ -233,7 +233,7 @@ public sealed class PiperVoiceManager
             await VerifyHashAsync(tarballPath, info.Sha256, info.VoiceId, cancellationToken);
 
             _logger.Info($"Extracting Piper voice '{info.VoiceId}'");
-            await ExtractTarBz2Async(tarballPath, voiceDir, cancellationToken).ConfigureAwait(false);
+            await ExtractTarBz2Async(tarballPath, voiceDir, CancellationToken.None).ConfigureAwait(false);
 
             // Verify the extraction produced the files we expect; if not,
             // tear the half-extracted dir down so a retry starts clean.

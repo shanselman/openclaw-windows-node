@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using OpenClaw.Shared.Audio;
 using OpenClaw.TestSupport;
@@ -59,6 +61,39 @@ public sealed class VoiceDownloadStopTests : IDisposable
     }
 
     [Fact]
+    public async Task SwitchingBackWhileAPiperVoiceUnpacks_JoinsItInsteadOfDownloadingAgain()
+    {
+        var voice = PiperVoiceManager.AvailableVoices[0];
+        var source = Directory.CreateDirectory(Path.Combine(_temp.Path, "voice", "espeak-ng-data")).Parent!.FullName;
+        File.WriteAllText(Path.Combine(source, $"{voice.VoiceId}.onnx"), "model");
+        File.WriteAllText(Path.Combine(source, "tokens.txt"), "tokens");
+        var archive = Path.Combine(_temp.Path, "voice.tar.bz2");
+        using (var tar = Process.Start("tar", ["-cjf", archive, "-C", _temp.Path, "voice"]))
+            await tar.WaitForExitAsync().WaitAsync(StepTimeout);
+        var bytes = File.ReadAllBytes(archive);
+        voice = voice with { Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
+        var downloads = 0;
+        AllowedAssetDownload.CreateHandler = () => new Responder(() => { downloads++; return new ByteArrayContent(bytes); });
+        using var switchAway = new CancellationTokenSource();
+        var switchedBack = new TaskCompletionSource<Task>();
+        PiperVoiceManager manager = null!;
+        manager = new PiperVoiceManager(_temp.Path, new OnInfo(message =>
+        {
+            if (!message.StartsWith("Extracting", StringComparison.Ordinal) || switchAway.IsCancellationRequested)
+                return;
+            switchAway.Cancel();
+            switchedBack.SetResult(manager.DownloadOrJoinAsync(voice, progress: null, CancellationToken.None));
+        }));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => manager.DownloadOrJoinAsync(voice, progress: null, switchAway.Token));
+        await (await switchedBack.Task.WaitAsync(StepTimeout)).WaitAsync(StepTimeout);
+
+        Assert.True(manager.IsVoiceDownloaded(voice.VoiceId));
+        Assert.Equal(1, downloads);
+    }
+
+    [Fact]
     public async Task ASilentWhisperDownload_FailsSoTheNextTryStartsFresh()
     {
         AllowedAssetDownload.StallTimeout = TimeSpan.FromMilliseconds(500);
@@ -72,6 +107,23 @@ public sealed class VoiceDownloadStopTests : IDisposable
             Assert.True(download.IsFaulted, "The download itself has to end, not just this wait.");
         }
         Assert.Empty(Directory.GetFiles(Path.Combine(_temp.Path, "models")));
+    }
+
+    private sealed class OnInfo(Action<string> onInfo) : IOpenClawLogger
+    {
+        public void Info(string message) => onInfo(message);
+        public void Debug(string message) { }
+        public void Warn(string message) { }
+        public void Error(string message, Exception? ex = null) { }
+    }
+
+    private sealed class Responder(Func<HttpContent> body) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Yield();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = body() };
+        }
     }
 
     private sealed class ToLoopback(int port) : DelegatingHandler(new SocketsHttpHandler { UseProxy = false })

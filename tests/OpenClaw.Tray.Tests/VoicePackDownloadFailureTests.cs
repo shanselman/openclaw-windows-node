@@ -14,6 +14,7 @@ public class VoicePackDownloadFailureTests
         { new HttpRequestException("dns"), nameof(VoicePackDownloadFailureKind.Network) },
         { new IOException("connection reset"), nameof(VoicePackDownloadFailureKind.Network) },
         { new TaskCanceledException("HTTP timeout"), nameof(VoicePackDownloadFailureKind.Network) },
+        { new TimeoutException("The download stopped receiving data."), nameof(VoicePackDownloadFailureKind.Network) },
         { new SecurityException("hash mismatch"), nameof(VoicePackDownloadFailureKind.Integrity) },
         { new InvalidOperationException("no pinned hash"), nameof(VoicePackDownloadFailureKind.Unknown) },
     };

@@ -33,7 +33,7 @@ internal static class VoicePackDownloadFailure
         return ex switch
         {
             SecurityException => VoicePackDownloadFailureKind.Integrity,
-            HttpRequestException or OperationCanceledException or IOException => VoicePackDownloadFailureKind.Network,
+            HttpRequestException or OperationCanceledException or IOException or TimeoutException => VoicePackDownloadFailureKind.Network,
             _ => VoicePackDownloadFailureKind.Unknown,
         };
     }
