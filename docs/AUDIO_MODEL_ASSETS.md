@@ -32,8 +32,9 @@ The download managers fail closed:
 
 Concurrent requests for the same model or voice share one single-flight
 download, preventing multiple writers from racing over the same temporary file.
-A download that receives no data for one minute fails, so it can be retried; slow
-downloads that keep receiving data have no total time limit. Canceling the caller
+Once the server has replied, a download that receives no data for one minute
+fails, so it can be retried; slow downloads that keep receiving data have no total
+time limit. Canceling the caller
 that started a Piper download stops the transfer, and any other caller waiting for
 that voice starts its own.
 
